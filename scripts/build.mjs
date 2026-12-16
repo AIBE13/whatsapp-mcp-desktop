@@ -1,6 +1,6 @@
 // Builds the one file a person installs: dist/whatsapp-mcp-desktop.mcpb.
-// Everything is bundled into two plain JS files with no native parts, so the
-// same file works on Windows and Mac and nobody runs npm install.
+// Everything is bundled into two plain JS files plus Baileys' WebAssembly core,
+// no native parts, so the same file works on Windows and Mac and nobody runs npm install.
 
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
@@ -28,6 +28,12 @@ const result = await build({
   banner: { js: 'import { createRequire as __cr } from "module"; const require = __cr(import.meta.url);' },
   logLevel: "warning",
 });
+
+// Baileys 7's core is WebAssembly (same file on Windows and Mac). It loads
+// ./wasm/*.wasm next to the code that imports it, which is now the bundle.
+const wasmDir = "node_modules/baileys-core/dist/wasm";
+mkdirSync(join(stage, "dist", "wasm"), { recursive: true });
+for (const f of ["simd.wasm", "nosimd.wasm"]) copyFileSync(join(wasmDir, f), join(stage, "dist", "wasm", f));
 
 // The bundle carries other people's code, so it carries their licenses too:
 // one section per package that ended up inside, plus the font and the icons.

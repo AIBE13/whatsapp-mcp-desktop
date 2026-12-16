@@ -106,12 +106,14 @@ export async function ingest(numberId: string, m: WAMessage, history: boolean): 
 
   const isGroup = raw.endsWith("@g.us");
   const fromMe = !!m.key.fromMe;
-  const key = m.key as WAMessage["key"] & { senderPn?: string; participantPn?: string };
+  // Baileys 7 gives the other form in remoteJidAlt / participantAlt; 6.x used senderPn / participantPn.
+  const key = m.key as WAMessage["key"] & { senderPn?: string; participantPn?: string; remoteJidAlt?: string; participantAlt?: string };
+  const pnOf = (j?: string | null) => (j && j.endsWith("@s.whatsapp.net") ? j : null);
 
   // Chat address: phone form for direct chats when we know it.
   let chat = raw;
   if (!isGroup && isLid(raw)) {
-    const pn = (!fromMe && key.senderPn) || lidToPn.get(raw) || null;
+    const pn = pnOf(key.remoteJidAlt) || (!fromMe && key.senderPn) || lidToPn.get(raw) || null;
     if (pn) {
       rememberLid(raw, pn);
       chat = pn;
@@ -123,7 +125,7 @@ export async function ingest(numberId: string, m: WAMessage, history: boolean): 
   if (!fromMe) {
     if (isGroup) {
       const p = key.participant || null;
-      const pn = key.participantPn || (p ? lidToPn.get(p) : null) || null;
+      const pn = pnOf(key.participantAlt) || key.participantPn || (p ? lidToPn.get(p) : null) || null;
       if (isLid(p) && pn) rememberLid(p, pn);
       sender = pn || p;
     } else {
@@ -172,9 +174,12 @@ export async function ingest(numberId: string, m: WAMessage, history: boolean): 
 }
 
 // Contacts: saved name (rank 3) beats WhatsApp profile name (rank 2).
-export function ingestContacts(_numberId: string, list: { id?: string | null; name?: string | null; notify?: string | null; verifiedName?: string | null }[]): void {
+export function ingestContacts(_numberId: string, list: { id?: string | null; name?: string | null; notify?: string | null; verifiedName?: string | null; phoneNumber?: string | null; lid?: string | null }[]): void {
   for (const c of list) {
     if (!c?.id || c.id.endsWith("@g.us")) continue;
+    // Baileys 7: a LID contact carries its phone in phoneNumber, a phone contact its LID in lid.
+    if (isLid(c.id) && c.phoneNumber?.endsWith("@s.whatsapp.net")) rememberLid(c.id, c.phoneNumber);
+    else if (isLid(c.lid) && c.id.endsWith("@s.whatsapp.net")) rememberLid(c.lid, c.id);
     const jid = isLid(c.id) ? lidToPn.get(c.id) || c.id : c.id;
     if (c.name) setName(jid, c.name, 3);
     else if (c.notify || c.verifiedName) setName(jid, c.notify || c.verifiedName, 2);

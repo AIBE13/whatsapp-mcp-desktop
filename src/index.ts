@@ -20,12 +20,15 @@ const authHeaders = { authorization: `Bearer ${token}` };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function healthyPort(): Promise<{ port: number; version: string } | null> {
+async function healthyPort(): Promise<{ port: number; version: string; inProcess: boolean } | null> {
   const info = readHelperInfo();
   if (!info) return null;
   try {
     const r = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(2_000) });
-    if (r.ok) return { port: info.port, version: (await r.json()).version };
+    if (r.ok) {
+      const h = await r.json();
+      return { port: info.port, version: h.version, inProcess: h.inProcess === true };
+    }
   } catch {
     /* not running */
   }
@@ -60,6 +63,9 @@ function ensureHelper(): Promise<number> {
   starting ??= (async () => {
     const running = await healthyPort();
     if (running?.version === VERSION) return running.port;
+    // A helper inside Claude Desktop cannot be stopped from here (that would end
+    // Desktop's own MCP): use it as it is until Desktop gets the same version.
+    if (running?.inProcess) return running.port;
     if (running) {
       // An older version is still running after an update.
       const info = readHelperInfo();
@@ -77,8 +83,11 @@ function ensureHelper(): Promise<number> {
       if (port) return port;
       console.error("[mcp] helper did not start on its own");
     }
-    // stdout belongs to MCP, so the helper's logs must not reach it.
+    // stdout belongs to MCP, so the helper's logs must not reach it (libsignal
+    // prints with console.info).
     console.log = console.error;
+    console.info = console.error;
+    console.debug = console.error;
     process.env.WHATSAPP_MCP_INPROCESS = "1";
     await import(pathToFileURL(HELPER).href);
     port = await waitForHelper(START_WAIT_MS);

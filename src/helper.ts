@@ -4,13 +4,19 @@
 // a free port picked by the system, so there is no port to open or to clash.
 //
 // Endpoints:
-//   GET  /health            { ok, version } (no auth, no data)
-//   GET  /link/:key         the QR page (key in the link, local Host only)
+//   GET  /health            { ok, version, inProcess } (no auth, no data)
+//   GET  /link/:key         the QR page (QR key or settings key, local Host only)
 //   GET  /link/:key/state   what that page polls
-//   GET  /link/:key/panel   the settings page, which polls .../info and
-//                           posts to .../settings, /reconnect, /connect, /test-alert
+//   GET  /link/:key/panel   the settings page (settings key only), which polls
+//                           .../info and posts to .../settings, /sending, /connect...
 //   POST /mcp               MCP, stateless (auth)
-//   POST /quit              stop this helper (auth), used on an update
+//   POST /quit              stop this helper (auth), used on an update; a helper
+//                           inside Claude Desktop says no instead
+//
+// Two page keys: the QR key may appear in a tool answer (the AI tells the person
+// where the QR is), so it opens only the QR page. The settings key never goes
+// to the AI: only the browser, a desktop alert, or the local "Open settings
+// page.html" file carry it, so the AI cannot turn sending on by itself.
 
 import "./quiet-console.js";
 import crypto from "crypto";
@@ -19,6 +25,7 @@ import qrcode from "qrcode";
 import { spawn } from "child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "fs";
 import type { AddressInfo } from "net";
+import { join } from "path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { initCrypto, sameSecret } from "./crypto.js";
 import { chatSummaries, initStore, listNumbers, prune, stats } from "./store.js";
@@ -40,6 +47,8 @@ const WAKE_CHECK_MS = 30_000;
 const WAKE_GAP_MS = 120_000;
 const SELF_CHECK_MS = 600_000;
 const LOG_LIMIT = 2 * 1024 * 1024;
+const SETTINGS_SHORTCUT = join(HOME, "Open settings page.html");
+const IN_PROCESS = !!process.env.WHATSAPP_MCP_INPROCESS;
 
 mkdirSync(HOME, { recursive: true });
 
@@ -97,6 +106,7 @@ function start() {
 
   const { token, key } = loadSecrets();
   const linkKey = crypto.randomBytes(16).toString("hex");
+  const qrKey = crypto.randomBytes(16).toString("hex");
 
   initCrypto(key);
   initStore(DATA_DIR);
@@ -210,15 +220,23 @@ function start() {
   async function connect(startOver: boolean): Promise<string> {
     const already = await prepareLink(startOver);
     if (already) return already;
-    const url = `http://127.0.0.1:${port}/link/${linkKey}`;
+    const url = `http://127.0.0.1:${port}/link/${qrKey}`;
     openLinkPage(url);
     return `The QR page is open in the browser (if not, open ${url}). On the phone: WhatsApp > Settings > Linked Devices > Link a Device, then scan. The page refreshes the QR by itself and says when it is connected. Do not show the QR as an image in chat, it expires in about 20 seconds.`;
   }
 
-  // What the open_settings_page tool does.
+  // What the open_settings_page tool does. The answer never carries the
+  // settings link (see the top of this file); a local file is the fallback.
   function openPanel(): string {
     openLinkPage(panelUrl());
-    return `The settings page is open in the browser (if not, open ${panelUrl()}). It shows whether WhatsApp is connected, the drops of the last 7 days, and settings: how many days to keep messages, the phone country code, and desktop alerts when WhatsApp stays disconnected.`;
+    let fallback = "";
+    try {
+      writeFileSync(SETTINGS_SHORTCUT, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${panelUrl()}"><title>WhatsApp MCP settings</title>Opening the WhatsApp MCP settings page...`);
+      fallback = ` If it did not open, the person can open the file "Open settings page.html" in ${HOME}.`;
+    } catch {
+      /* the browser normally opens anyway */
+    }
+    return `The settings page is opening in the browser.${fallback} It shows whether WhatsApp is connected, the drops of the last 7 days, sending (off by default), and settings: how many days to keep messages, the phone country code, and desktop alerts when WhatsApp stays disconnected.`;
   }
 
   const app = express();
@@ -231,25 +249,29 @@ function start() {
   });
 
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, version: VERSION });
+    res.json({ ok: true, version: VERSION, inProcess: IN_PROCESS });
   });
 
   // A web page on another site must not be able to reach this through a
   // look-alike address, and the key stops anything that only guesses the port.
-  const pageGuard: express.RequestHandler = (req, res, next) => {
+  // pageGuard: settings key only. qrGuard: the QR key also works (QR page only).
+  const guard = (keys: () => string[]): express.RequestHandler => (req, res, next) => {
     const localHost = req.hostname === "127.0.0.1" || req.hostname === "localhost";
-    if (!localHost || !sameSecret(String(req.params.key), linkKey)) {
+    const given = String(req.params.key);
+    if (!localHost || !keys().some((k) => sameSecret(given, k))) {
       res.status(404).end();
       return;
     }
     next();
   };
+  const pageGuard = guard(() => [linkKey]);
+  const qrGuard = guard(() => [linkKey, qrKey]);
 
-  app.get("/link/:key", pageGuard, (_req, res) => {
+  app.get("/link/:key", qrGuard, (_req, res) => {
     res.type("html").send(linkPage());
   });
 
-  app.get("/link/:key/state", pageGuard, async (_req, res) => {
+  app.get("/link/:key/state", qrGuard, async (_req, res) => {
     const { session } = firstSession();
     const status = session?.status ?? "starting";
     const svg = session?.qr ? await qrcode.toString(session.qr, { type: "svg", margin: 1 }) : null;
@@ -373,6 +395,11 @@ function start() {
   });
 
   app.post("/quit", (_req, res) => {
+    // Inside Claude Desktop, stopping would end Desktop's whole MCP process.
+    if (IN_PROCESS) {
+      res.json({ ok: false, reason: "runs inside Claude Desktop" });
+      return;
+    }
     res.json({ ok: true });
     shutdown("quit");
   });

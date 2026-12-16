@@ -16,7 +16,7 @@ Ask: "Do you use the Claude Desktop chat app, or Claude Code?" (If they are talk
 
 Commands are given for Windows PowerShell and for Mac (zsh/bash). On Windows use `$env:USERPROFILE`, on Mac `$HOME`; never `~` inside quotes.
 
-**1. Node 22.5 or newer**
+**1. Node 22.13 or newer**
 `node --version`. Older or missing: HUMAN STEP: install the LTS from https://nodejs.org, then restart Claude Code and say "continue".
 
 **2. Download the newest install file**
@@ -87,7 +87,7 @@ If they paste a key in the chat, tell them to save it on the page instead, and t
 
 | What happens | What to do |
 |---|---|
-| `node` is older than 22.5 or missing | HUMAN STEP: install the Node LTS from nodejs.org, restart Claude Code |
+| `node` is older than 22.13 or missing | HUMAN STEP: install the Node LTS from nodejs.org, restart Claude Code |
 | Download gives 404 | No release is published yet. Tell the person |
 | Unpack fails, file in use (EBUSY) | Step 4 was skipped: stop the running copy, unpack again |
 | `claude mcp add` says it already exists | Fine, it is registered |

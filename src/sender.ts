@@ -1,13 +1,15 @@
 // Sending, off by default. The person turns it on on the settings page after a
 // ban-risk warning. Messages never go out in a burst: one at a time, a random
 // 20 to 60 second gap, a few seconds of "typing..." first, and hourly and daily
-// caps. Only to chats that already exist (resolveChat finds nothing else).
-// The log and the history file hold times only, never message text.
+// caps. To an existing chat, or to a full phone number checked on WhatsApp first.
+// The log and the history file hold times only, never message text. Sent
+// messages stay in memory a while (sent-cache.ts) so WhatsApp can ask for a resend.
 
 import crypto from "crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { HOME } from "./paths.js";
+import { rememberSent } from "./sent-cache.js";
 import { getSession } from "./whatsapp.js";
 
 const SENT_FILE = join(HOME, "sent-times.json");
@@ -83,11 +85,21 @@ export function enqueue(numberId: string, chatJid: string, label: string, text: 
   return { item, ahead, etaSec };
 }
 
-// Turning sending off stops everything that has not gone out yet.
+// The last few messages and what happened to them, newest first. For the AI
+// (send_status), so a failure never goes unnoticed. No message text.
+export function recent(n = 10): Pick<OutItem, "label" | "status" | "error" | "queuedAt" | "doneAt">[] {
+  return outbox
+    .slice(-n)
+    .reverse()
+    .map(({ label, status, error, queuedAt, doneAt }) => ({ label, status, error, queuedAt, doneAt }));
+}
+
+// Turning sending off (or Stop) stops everything that has not gone out yet,
+// including the one waiting for WhatsApp to come back.
 export function cancelAll(): number {
   let n = 0;
   for (const o of outbox) {
-    if (o.status === "queued") {
+    if (o.status === "queued" || o.status === "sending") {
       o.status = "cancelled";
       o.doneAt = Date.now();
       n += 1;
@@ -99,17 +111,25 @@ export function cancelAll(): number {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Throws "stopped" when the person turned sending off or pressed Stop.
+function stillWanted(o: OutItem): void {
+  if (!isOn() || o.status !== "sending") throw new Error("stopped");
+}
+
 async function deliver(o: OutItem): Promise<void> {
   if (FAKE) {
     await sleep(200);
-    appendFileSync(FAKE_FILE, JSON.stringify({ to: o.chatJid, text: o.text, at: Date.now() }) + "\n");
+    stillWanted(o);
+    const id = `FAKE${o.id}`;
+    rememberSent(id, { conversation: o.text });
+    appendFileSync(FAKE_FILE, JSON.stringify({ id, to: o.chatJid, text: o.text, at: Date.now() }) + "\n");
     return;
   }
   const until = Date.now() + WAIT_FOR_LINK_MS;
   let session = getSession(o.numberId);
   while (session?.status !== "connected" || !session.sock) {
     if (Date.now() > until) throw new Error("WhatsApp was not connected for 30 minutes");
-    if (!isOn() || o.status !== "sending") throw new Error("stopped");
+    stillWanted(o);
     await sleep(10_000);
     session = getSession(o.numberId);
   }
@@ -127,7 +147,9 @@ async function deliver(o: OutItem): Promise<void> {
   } catch {
     /* presence is only a courtesy */
   }
-  await sock.sendMessage(o.chatJid, { text: o.text });
+  stillWanted(o);
+  const sent = await sock.sendMessage(o.chatJid, { text: o.text });
+  rememberSent(sent?.key?.id, sent?.message);
 }
 
 async function work(): Promise<void> {
@@ -154,8 +176,9 @@ async function work(): Promise<void> {
         writeFileSync(SENT_FILE, JSON.stringify(times()));
         console.log("[send] sent 1");
       } catch (e: any) {
-        o.status = o.status === "sending" && e?.message === "stopped" ? "cancelled" : "failed";
-        o.error = e?.message || String(e);
+        // cancelAll may have changed it while deliver was waiting.
+        o.status = (o.status as OutStatus) === "cancelled" || e?.message === "stopped" ? "cancelled" : "failed";
+        o.error = o.status === "cancelled" ? "stopped before it went out" : e?.message || String(e);
         lastSentAt = Date.now();
         console.error(`[send] ${o.status}: ${o.error}`);
       }

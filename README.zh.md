@@ -12,7 +12,7 @@
 
 > Set up this app for me: https://github.com/AIBE13/whatsapp-mcp-desktop
 
-它会照 [AGENTS.md](AGENTS.md) 一步一步自己做完。你只需要重开一次 Claude Code，再用手机扫一次 QR。Claude Code 这条路要 Node 22.5 以上，它会帮你检查。
+它会照 [AGENTS.md](AGENTS.md) 一步一步自己做完。你只需要重开一次 Claude Code，再用手机扫一次 QR。Claude Code 这条路要 Node 22.13 以上，它会帮你检查。
 
 ## 用 Claude Desktop 装，一步一步来
 
@@ -96,7 +96,9 @@ QR 大约 20 秒会自己换一次，不用 refresh。页面写 **Connected** �
 - 程序自己也会放慢：一次一个，每个之间会停一下，发之前先 "typing..."，每个钟头和每天也有上限。这只是刹车，不是保证安全。
 - 可以发给你本来就有的 chat，也可以发给任何有 WhatsApp 的号码 (写国家 code，比如 +60...)。只能发文字。新号码会先查有没有 WhatsApp 才发。
 - Claude 每次都要先给你看讯息和发给谁，你 OK 了才发。别人的讯息可能会想骗 Claude 帮它发东西，不是你要发的，不要按 OK。
-- 设定页看得到每个讯息：等着发、发了、还是失败。按 **Turn off** 会停掉所有还没发的。
+- 想知道讯息发了没有，问 Claude 就好：它会查，然后告诉你是还在等、发了、停了，还是失败 (连原因一起讲)。按 **Turn off** 会停掉所有还没发的，包括在等 WhatsApp 连回来的那一条。
+- 还在等的讯息，如果 WhatsApp MCP 先停了 (比如你关掉 Claude Desktop)，就不会发出去。
+- 在 Claude Code 里，AI 可以用你整台电脑，所以那个打勾只挡得住不小心的 AI，挡不住故意的。你信得过自己叫 Claude Code 做的事，才打开 sending。
 
 ## 语音和 video (可以不用)
 

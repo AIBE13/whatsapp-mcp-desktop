@@ -12,7 +12,7 @@ If you use Claude Code, open it and say:
 
 > Set up this app for me: https://github.com/AIBE13/whatsapp-mcp-desktop
 
-The agent follows [AGENTS.md](AGENTS.md) and does every step itself. You only restart Claude Code once and scan a QR code with your phone. Claude Code needs Node 22.5 or newer; the agent checks it.
+The agent follows [AGENTS.md](AGENTS.md) and does every step itself. You only restart Claude Code once and scan a QR code with your phone. Claude Code needs Node 22.13 or newer; the agent checks it.
 
 ## Setup in Claude Desktop, step by step
 
@@ -96,7 +96,9 @@ Out of the box Claude can only read. If you want Claude to send WhatsApp message
 - The app also holds back on its own: one message at a time with a pause and "typing..." before each, and a cap per hour and per day. That is a brake, not a promise of safety.
 - To a chat you have, or to any phone number on WhatsApp (write it with the country code, like +60...). Text only. A new number is checked to be on WhatsApp first.
 - Claude must show you each message and the chat, and send only after your OK. Messages from other people can try to trick Claude into sending; never approve one you did not ask for.
-- The settings page shows every message: waiting, sent or failed. **Turn off** stops everything still waiting.
+- Ask Claude whether a message went out: it checks and tells you if one is waiting, sent, stopped or failed (and why). **Turn off** stops everything still waiting, including one waiting for WhatsApp to come back.
+- A waiting message is not sent if WhatsApp MCP stops first (for example, you close Claude Desktop).
+- In Claude Code, the AI can use your whole computer, so the tick box stops a careless AI, not a determined one. Turn sending on only if you trust what you ask Claude Code to do.
 
 ## Voice notes and videos (optional)
 
@@ -171,7 +173,7 @@ Claude can read the log at `<your user folder>/WhatsApp MCP/helper.log` to expla
 
 ## For developers
 
-- Node 22.5 or newer. `npm install`, then `npm run selftest`: builds the install file and runs every check with fake data and stand-ins for Gemini and OpenAI (no WhatsApp, no real keys).
+- Node 22.13 or newer. `npm install`, then `npm run selftest`: builds the install file and runs every check with fake data and stand-ins for Gemini and OpenAI (no WhatsApp, no real keys).
 - The install file is built to `dist/whatsapp-mcp-desktop.mcpb`. It holds two bundled JS files, no native parts, so one file works on Windows and Mac.
 - `src/index.ts`: the program Claude starts. It only passes messages to `src/helper.ts`, which holds the WhatsApp connection, the database and the pages. The helper listens on 127.0.0.1 only, on a port the system picks; the pages need a random key in the link, and the MCP endpoint a token.
 - WhatsApp engine: [Baileys](https://github.com/WhiskeySockets/Baileys), pinned at 6.7.24.

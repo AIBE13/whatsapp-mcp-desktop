@@ -18,7 +18,7 @@ import { hasGeminiKey, KEY_PAGE, understand } from "./gemini.js";
 import { hasOpenAIKey, transcribeOpenAI } from "./openai.js";
 import { loadSettings } from "./panel.js";
 import { allNumbers, numberTag } from "./numbers.js";
-import { counts, enqueue, LIMITS } from "./sender.js";
+import { counts, enqueue, LIMITS, recent } from "./sender.js";
 import { chatSummaries, namesFor, parseBody, readChat, stats } from "./store.js";
 
 const NO_VOICE_KEY = `No key for voice notes yet. Call open_settings_page and tell the person to paste a Google Gemini key (voice notes and videos, free key at ${KEY_PAGE}) or an OpenAI key (voice notes only) under "Voice notes and videos".`;
@@ -109,6 +109,10 @@ export function buildMcpServer(retentionDays: number, connect: (startOver: boole
           loadSettings().sending
             ? `Sending: ON (${counts().lastDay} of ${LIMITS.perDay} today, ${counts().queued} waiting)`
             : "Sending: off (read only). The person can turn it on on the settings page.",
+          (() => {
+            const failed = recent(100).filter((o) => o.status === "failed").length;
+            return failed ? `Sending problems: ${plural(failed, "message")} did not go out. Call send_status and tell the person.` : null;
+          })(),
         ]
           .filter(Boolean)
           .join("\n"),
@@ -343,10 +347,34 @@ export function buildMcpServer(retentionDays: number, connect: (startOver: boole
           q = enqueue(numberId, jid, label, text, true);
         }
         const n = counts();
-        return ok(`Queued for ${label}. It goes out in about ${q.etaSec < 60 ? `${q.etaSec} seconds` : `${Math.round(q.etaSec / 60)} minutes`}${q.ahead ? ` (${q.ahead} ahead)` : ""}, after a few seconds of typing.\nSent in the last hour: ${n.lastHour} of ${LIMITS.perHour}. Today: ${n.lastDay} of ${LIMITS.perDay}.\nThe settings page shows when it is sent.`);
+        return ok(
+          `Queued for ${label}. It goes out in about ${q.etaSec < 60 ? `${q.etaSec} seconds` : `${Math.round(q.etaSec / 60)} minutes`}${q.ahead ? ` (${q.ahead} ahead)` : ""}, after a few seconds of typing.\n` +
+            `Sent in the last hour: ${n.lastHour} of ${LIMITS.perHour}. Today: ${n.lastDay} of ${LIMITS.perDay}.\n` +
+            `Call send_status after that time to check it went out, and tell the person if it did not. A waiting message is not sent if WhatsApp MCP stops first (for example, Claude Desktop is closed).`,
+        );
       } catch (e) {
         return fail(e);
       }
+    },
+  );
+
+  server.registerTool(
+    "send_status",
+    {
+      title: "Sending status",
+      description: "The last messages queued with send_message and what happened to each: waiting, sent, stopped, or failed with the reason. Use it to confirm a message went out, and tell the person about any failure.",
+      inputSchema: {},
+      annotations: READ_ONLY,
+    },
+    async () => {
+      const list = recent(10);
+      if (!list.length) return ok("Nothing was queued since WhatsApp MCP started.");
+      const word: Record<string, string> = { queued: "waiting", sending: "going out now", sent: "sent", failed: "FAILED", cancelled: "stopped" };
+      return ok(
+        list
+          .map((o) => `- ${o.label}: ${word[o.status] || o.status}${o.error && o.status !== "sent" ? ` (${o.error})` : ""} | queued ${fmt(o.queuedAt)}${o.doneAt ? ` | done ${fmt(o.doneAt)}` : ""}`)
+          .join("\n"),
+      );
     },
   );
 

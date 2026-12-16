@@ -146,9 +146,27 @@ try {
   const a = await open();
 
   const tools = (await a.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(tools, ["connect_whatsapp", "get_image", "list_chats", "open_settings_page", "read_chat", "read_file", "save_file", "save_files", "search", "send_message", "status", "transcribe_voice", "watch_video"], "tool list");
-  assert.deepEqual(tools.filter((t) => /send|reply|delete|forward/i.test(t)), ["send_message"], "send_message is the only tool that can send");
+  assert.deepEqual(tools, ["connect_whatsapp", "get_image", "list_chats", "open_settings_page", "read_chat", "read_file", "save_file", "save_files", "search", "send_message", "send_status", "status", "transcribe_voice", "watch_video"], "tool list");
+  const readOnly = new Set((await a.listTools()).tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name));
+  assert.ok(readOnly.has("send_status"), "send_status only reads");
+  assert.deepEqual(tools.filter((t) => /send|reply|delete|forward/i.test(t) && !readOnly.has(t)), ["send_message"], "send_message is the only tool that can send");
   console.log("tools: ok");
+
+  // Retry requests: the copy of a sent message must come back (sent-cache.ts),
+  // and Baileys must be wired to ask for it.
+  const { rememberSent, sentMessage } = await import("../src/sent-cache.js");
+  rememberSent("SENT1", { conversation: "resend me" });
+  assert.equal(sentMessage("SENT1")?.conversation, "resend me", "a sent message can be handed back for a retry");
+  assert.equal(sentMessage("NOT-OURS"), undefined, "unknown ids give nothing");
+  assert.match(readFileSync("src/whatsapp.ts", "utf8"), /getMessage: async \(key\) => sentMessage\(key\.id\)/, "Baileys asks the cache on a retry");
+  // Showing a QR is waiting for a scan, not stuck: the watchdog leaves it alone.
+  const { Session } = await import("../src/whatsapp.js");
+  const s = new Session("t", join(home, "watchdog-test"));
+  s.status = "qr";
+  assert.equal(s.stuck, false, "a QR on screen is not restarted");
+  s.status = "disconnected";
+  assert.equal(s.stuck, true, "a dropped connection with nothing scheduled is restarted");
+  console.log("resend + watchdog: ok");
 
   assert.match(await text(a, "status"), /test mode/, "status in plain words");
   assert.match(await text(a, "list_chats"), /Alan Fake/, "contact name");
@@ -167,12 +185,22 @@ try {
   const page = (await text(a, "connect_whatsapp")).match(/http:\/\/127\.0\.0\.1:\d+(\/link\/[0-9a-f]+)/)!;
   assert.equal((await fetch(page[0])).status, 200, "QR page opens");
   assert.equal((await (await fetch(`${page[0]}/state`)).json()).status, "off", "QR page state");
+  // The QR key (which the AI sees) opens nothing else.
+  assert.equal((await fetch(`${page[0]}/panel`)).status, 404, "QR key cannot open the settings page");
+  assert.equal((await fetch(`${page[0]}/info`)).status, 404, "QR key cannot read the settings");
+  assert.equal((await fetch(`${page[0]}/sending`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true, acceptRisk: true }) })).status, 404, "QR key cannot turn sending on");
   console.log("guards: ok");
 
-  const panel = (await text(a, "open_settings_page")).match(/http:\/\/127\.0\.0\.1:\d+\/link\/[0-9a-f]+\/panel/)!;
-  assert.ok(panel, "settings tool gives the page");
+  // The settings link never goes to the AI: the browser, an alert or the local
+  // shortcut file carry it.
+  const panelAnswer = await text(a, "open_settings_page");
+  assert.ok(!/\/link\//.test(panelAnswer), "settings tool does not give the AI the link");
+  assert.match(panelAnswer, /Open settings page\.html/, "settings tool names the fallback file");
+  const panel = readFileSync(join(home, "Open settings page.html"), "utf8").match(/http:\/\/127\.0\.0\.1:\d+\/link\/[0-9a-f]+\/panel/)!;
+  assert.ok(panel, "fallback file holds the settings link");
   assert.equal((await fetch(panel[0])).status, 200, "settings page opens");
   const pbase = panel[0].replace(/\/panel$/, "");
+  assert.equal((await fetch(`${pbase}/state`)).status, 200, "settings key also opens the QR page (Scan again button)");
   const info = await (await fetch(`${pbase}/info`)).json();
   assert.equal(info.settings.keepDays, 30, "default keep days");
   assert.ok(info.events.some((e: any) => e.kind === "helper_started"), "history records a start");
@@ -288,6 +316,13 @@ try {
   await new Promise((r) => setTimeout(r, 2000));
   const toNew = fakeSent().filter((m) => m.text === "new number" || m.text === "local number").map((m) => m.to).sort();
   assert.deepEqual(toNew, ["60120005678@s.whatsapp.net", "60120009999@s.whatsapp.net"], "sent to the new numbers");
+  assert.match(await text(a, "send_status"), /Alan Fake \(\+447700900123\): sent/, "send_status says what went out");
+  // Stop catches a message that is already on its way, not only waiting ones.
+  await text(a, "send_message", { chat: "Alan", text: "stop me" });
+  assert.equal((await (await postJson("/outbox-clear", {})).json()).cancelled, 1, "Stop stops the one going out");
+  await new Promise((r) => setTimeout(r, 800));
+  assert.ok(!fakeSent().some((m) => m.text === "stop me"), "a stopped message never goes out, even mid-way");
+  assert.match(await text(a, "send_status"), /Alan Fake \(\+447700900123\): stopped/, "send_status says it was stopped");
   await text(a, "send_message", { chat: "Alan", text: "fourth" });
   await text(a, "send_message", { chat: "Alan", text: "fifth" });
   const stopped = await (await postJson("/sending", { on: false })).json();
@@ -324,7 +359,13 @@ try {
   env.WHATSAPP_MCP_FORCE_INPROCESS = "1";
   const c = await open();
   assert.match(await text(c, "search", { query: "invoice" }), /1 match/, "works with the helper inside the MCP process");
-  assert.equal((await c.listTools()).tools.length, 13);
+  assert.equal((await c.listTools()).tools.length, 14);
+  const inside = helperInfo();
+  assert.equal((await (await fetch(`http://127.0.0.1:${inside.port}/health`)).json()).inProcess, true, "health says it runs inside");
+  const q = await (await fetch(`http://127.0.0.1:${inside.port}/quit`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).json();
+  assert.equal(q.ok, false, "a helper inside Claude Desktop does not stop on /quit");
+  await new Promise((r) => setTimeout(r, 1_000));
+  assert.match(await text(c, "search", { query: "invoice" }), /1 match/, "and Claude Desktop keeps working");
   await c.close();
   await new Promise((r) => setTimeout(r, 800));
   delete env.WHATSAPP_MCP_FORCE_INPROCESS;

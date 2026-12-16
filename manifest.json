@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "whatsapp-mcp-desktop",
   "display_name": "WhatsApp MCP",
-  "version": "1.7.2",
+  "version": "1.8.1",
   "description": "Let Claude read and search your own WhatsApp. Read only by default; sending is off unless you turn it on. Everything stays on this computer.",
   "author": { "name": "whatsapp-mcp-desktop contributors" },
   "license": "MIT",
@@ -26,11 +26,12 @@
     { "name": "watch_video", "description": "Describe a video and its speech (with your Gemini key)" },
     { "name": "read_file", "description": "Read the text inside a PDF or text file from a message" },
     { "name": "send_message", "description": "Send a text message (off by default, turn on in settings)" },
+    { "name": "send_status", "description": "Whether queued messages went out, or why not" },
     { "name": "save_file", "description": "Save a file from a message to Downloads" },
     { "name": "save_files", "description": "Save every file of a chat to Downloads at once" }
   ],
   "compatibility": {
     "platforms": ["win32", "darwin"],
-    "runtimes": { "node": ">=22.5.0" }
+    "runtimes": { "node": ">=22.13.0" }
   }
 }

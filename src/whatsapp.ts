@@ -1,7 +1,7 @@
-// Baileys sessions, copied from whatsapp-vault-mcp, one per linked number. RECEIVE
-// ONLY: there is no send function in this service, no presence, no read
-// receipts. The lifecycle (epochs, backoff, hard stops, watchdog, clean exit)
-// is deliberate; do not loosen it.
+// Baileys sessions, copied from whatsapp-vault-mcp, one per linked number. Sending
+// lives in sender.ts (off by default); this file never sends on its own, no
+// presence, no read receipts. The lifecycle (epochs, backoff, hard stops,
+// watchdog, clean exit) is deliberate; do not loosen it.
 //
 //   - Only ONE live socket per number; old sockets get their listeners stripped.
 //   - Each socket carries an epoch; only the latest epoch's handlers act.
@@ -22,9 +22,11 @@ import makeWASocket, {
   WAMessage,
   WASocket,
 } from "@whiskeysockets/baileys";
-import { copyFileSync, existsSync, readFileSync } from "fs";
+import { copyFileSync, cpSync, existsSync, readFileSync } from "fs";
 import { join } from "path";
 import pino from "pino";
+import { sentMessage } from "./sent-cache.js";
+import { rememberLid } from "./store.js";
 
 // Baileys logs raw packets (addresses, encrypted payloads) next to its
 // message. Keep only the message string so logs never carry chat data.
@@ -137,8 +139,27 @@ function restoreLoginIfBroken(authDir: string) {
   }
 }
 
+// One-time copy of the login before the first start on Baileys 7 (1.8.1), which
+// converts it to the new LID form. Kept so an older version can still be used.
+function backupBeforeBaileys7(authDir: string) {
+  const copy = `${authDir}-before-1.8.1`;
+  if (!existsSync(join(authDir, "creds.json")) || existsSync(copy)) return;
+  try {
+    cpSync(authDir, copy, { recursive: true });
+  } catch (e: any) {
+    console.warn(`[vault] login copy before 1.8.1 failed: ${e?.message}`);
+  }
+}
+
 function closeSock(sock: WASocket | null) {
   if (!sock) return;
+  // Messages already received (and acked to WhatsApp) can still be held in
+  // Baileys' buffer: hand them to our handlers before they are cut off.
+  try {
+    if (sock.ev.isBuffering()) sock.ev.flush();
+  } catch {
+    /* ignore */
+  }
   try {
     sock.ev.removeAllListeners("connection.update");
     sock.ev.removeAllListeners("creds.update");
@@ -280,8 +301,10 @@ export class Session {
   }
 
   // Watchdog: not connected, not waiting for a scan by design, and nothing scheduled.
+  // Showing a QR is not stuck: restarting would swap the QR under the person's phone.
   get stuck(): boolean {
-    return this.status !== "connected" && this.status !== "logged_out" && this.status !== "off" && !this.starting && this.reconnectTimer === null;
+    const waiting = ["connected", "logged_out", "off", "qr"].includes(this.status);
+    return !waiting && !this.starting && this.reconnectTimer === null;
   }
 
   async start(): Promise<void> {
@@ -297,6 +320,7 @@ export class Session {
 
     try {
       restoreLoginIfBroken(this.authDir);
+      backupBeforeBaileys7(this.authDir);
       const { state: authState, saveCreds } = await useMultiFileAuthState(this.authDir);
       const { version } = await fetchLatestBaileysVersion();
 
@@ -310,8 +334,9 @@ export class Session {
         // vault keeps 30 days, so a full-history pull would be wasted work.
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => true,
-        // We never send, so there is nothing to hand back on a retry request.
-        getMessage: async () => undefined,
+        // A retry request for a message we sent (the other phone could not
+        // decrypt it): hand back our copy so Baileys can send it again.
+        getMessage: async (key) => sentMessage(key.id),
         // Status updates, broadcast lists and channels are not chats.
         shouldIgnoreJid: (jid) => !!jid && (jid.endsWith("@broadcast") || jid.endsWith("@newsletter")),
       });
@@ -359,6 +384,14 @@ export class Session {
       });
       sock.ev.on("contacts.update", (list) => {
         if (live()) safe("contacts", () => hooks!.contacts(id, list as any));
+      });
+      // Baileys 7 tells us when it learns which phone a contact ID (LID) belongs to.
+      sock.ev.on("lid-mapping.update", (m) => {
+        if (!live()) return;
+        const user = (j: string) => (j || "").split("@")[0].split(":")[0];
+        const lid = user(m?.lid);
+        const pn = user(m?.pn);
+        if (lid && /^\d+$/.test(pn)) safe("lid map", () => rememberLid(`${lid}@lid`, `${pn}@s.whatsapp.net`));
       });
       sock.ev.on("groups.upsert", (list) => {
         if (live()) safe("groups", () => hooks!.groups(id, list));
